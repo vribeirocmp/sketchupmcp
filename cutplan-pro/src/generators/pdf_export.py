@@ -9,12 +9,15 @@ from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.units import mm, cm
 from reportlab.platypus import (
     SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle,
-    PageBreak, KeepTogether
+    PageBreak, KeepTogether, Image, Flowable
 )
 from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
+from reportlab.graphics.shapes import Drawing, Rect, String, Group
+from reportlab.graphics import renderPDF
 
 from ..models.project import Project, CutPlan, CutPiece, ShoppingListItem
 from ..models.enums import Unit, get_label
+from .svg_layout import SVGLayoutGenerator, SheetPlan
 
 
 class PDFExporter:
@@ -84,6 +87,9 @@ class PDFExporter:
 
         # Cut List
         story.extend(self._build_cut_list())
+
+        # 2D Cut Layout
+        story.extend(self._build_cut_layout_2d())
 
         # Shopping List
         story.extend(self._build_shopping_list())
@@ -244,6 +250,161 @@ class PDFExporter:
 
         elements.append(table)
         elements.append(Spacer(1, 10*mm))
+
+        return elements
+
+    def _build_cut_layout_2d(self) -> list:
+        """Build 2D cut layout diagrams."""
+        elements = []
+
+        elements.append(PageBreak())
+
+        elements.append(Paragraph(
+            "PLANO DE CORTE 2D",
+            self.styles['SectionHeader']
+        ))
+
+        elements.append(Paragraph(
+            "Distribuicao otimizada das pecas nas chapas",
+            self.styles['NormalPT']
+        ))
+
+        elements.append(Spacer(1, 5*mm))
+
+        # Generate layouts
+        try:
+            generator = SVGLayoutGenerator(self.project)
+            sheet_plans = generator.generate_optimized_layouts(self.plan.cut_pieces)
+
+            # Colors for pieces
+            piece_colors = {
+                "Lateral": colors.HexColor('#A8D5BA'),
+                "Tampo/Fundo": colors.HexColor('#B8D4E3'),
+                "Fundo (Traseira)": colors.HexColor('#E8E8E8'),
+                "Prateleira": colors.HexColor('#F5DEB3'),
+                "Porta": colors.HexColor('#DDA0DD'),
+                "Travessa": colors.HexColor('#FFB6C1'),
+                "default": colors.HexColor('#FFEFD5'),
+            }
+
+            # Page dimensions
+            page_width = 180 * mm
+            margin = 10 * mm
+
+            for plan in sheet_plans:
+                # Sheet header
+                elements.append(Paragraph(
+                    f"Chapa {plan.sheet_index + 1} - Desperdicio: {plan.waste_percent:.1f}%",
+                    self.styles['SubSection']
+                ))
+
+                # Calculate scale
+                sheet = plan.sheet_size
+                scale = (page_width - 2 * margin) / sheet.width_mm
+
+                drawing_height = sheet.length_mm * scale + 2 * margin
+                drawing_width = page_width
+
+                # Create drawing
+                d = Drawing(drawing_width, drawing_height)
+
+                # Sheet background
+                d.add(Rect(
+                    margin, margin,
+                    sheet.width_mm * scale,
+                    sheet.length_mm * scale,
+                    fillColor=colors.white,
+                    strokeColor=colors.black,
+                    strokeWidth=1
+                ))
+
+                # Draw pieces
+                for placed in plan.placed_pieces:
+                    px = margin + placed.x * scale
+                    py = margin + placed.y * scale
+                    pw = placed.width * scale
+                    ph = placed.height * scale
+
+                    # Get color
+                    color = piece_colors.get(placed.piece.part_name, piece_colors["default"])
+
+                    # Draw rectangle
+                    d.add(Rect(
+                        px, py, pw, ph,
+                        fillColor=color,
+                        strokeColor=colors.black,
+                        strokeWidth=0.5
+                    ))
+
+                    # Label
+                    label = placed.piece.part_name
+                    if placed.piece.quantity > 1:
+                        label += f" ({placed.instance + 1})"
+
+                    # Center label
+                    label_x = px + pw / 2
+                    label_y = py + ph / 2
+
+                    d.add(String(
+                        label_x, label_y,
+                        label[:15],  # Truncate long names
+                        fontSize=7,
+                        textAnchor='middle',
+                        fillColor=colors.black
+                    ))
+
+                    # Dimensions (if piece is large enough)
+                    if pw > 40 and ph > 30:
+                        from ..models.dimensions import mm_to_unit
+                        if self.unit == Unit.MM:
+                            dim_w = f"{int(placed.width)}"
+                            dim_h = f"{int(placed.height)}"
+                        else:
+                            dim_w = f"{mm_to_unit(placed.width, self.unit):.1f}"
+                            dim_h = f"{mm_to_unit(placed.height, self.unit):.1f}"
+
+                        # Width at bottom
+                        d.add(String(
+                            label_x, py + 5,
+                            dim_w,
+                            fontSize=6,
+                            textAnchor='middle',
+                            fillColor=colors.gray
+                        ))
+
+                elements.append(d)
+                elements.append(Spacer(1, 10*mm))
+
+            # Legend
+            elements.append(Paragraph(
+                "Legenda:",
+                self.styles['NormalPT']
+            ))
+
+            legend_data = []
+            legend_row = []
+            for name, color in piece_colors.items():
+                if name != "default":
+                    legend_row.append(f"{name}")
+                    if len(legend_row) == 3:
+                        legend_data.append(legend_row)
+                        legend_row = []
+            if legend_row:
+                legend_data.append(legend_row)
+
+            if legend_data:
+                legend_table = Table(legend_data, colWidths=[60*mm, 60*mm, 60*mm])
+                legend_table.setStyle(TableStyle([
+                    ('FONTSIZE', (0, 0), (-1, -1), 8),
+                    ('ALIGN', (0, 0), (-1, -1), 'LEFT'),
+                ]))
+                elements.append(legend_table)
+
+        except Exception as e:
+            elements.append(Paragraph(
+                f"Erro ao gerar plano de corte 2D: {str(e)}",
+                self.styles['NormalPT']
+            ))
 
         return elements
 

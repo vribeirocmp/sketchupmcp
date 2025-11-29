@@ -28,6 +28,7 @@ from src.models.project import Project
 from src.generators.shopping_list import generate_cut_plan
 from src.generators.pdf_export import export_cut_plan_to_pdf
 from src.generators.cut_list import CutListGenerator
+from src.generators.svg_layout import SVGLayoutGenerator, generate_cut_layout_svg, generate_combined_svg
 
 # Try to import 3D visualization
 try:
@@ -171,7 +172,7 @@ def render_step_1():
 
         # Conversion factor from mm
         from src.models.dimensions import mm_to_unit, unit_to_mm
-        factor = 1 if unit == Unit.MM else (0.1 if unit == Unit.CM else 1/25.4)
+        factor = 1.0 if unit == Unit.MM else (0.1 if unit == Unit.CM else 1.0/25.4)
 
         col_w, col_h, col_d = st.columns(3)
 
@@ -179,10 +180,10 @@ def render_step_1():
             width_display = mm_to_unit(st.session_state.project_data["width"], unit)
             width_input = st.number_input(
                 f"Largura ({unit_label})",
-                min_value=100 * factor,
-                max_value=2400 * factor,
+                min_value=100.0 * factor,
+                max_value=2400.0 * factor,
                 value=float(width_display),
-                step=10 * factor if unit == Unit.MM else 1.0
+                step=10.0 * factor if unit == Unit.MM else 1.0
             )
             st.session_state.project_data["width"] = unit_to_mm(width_input, unit)
 
@@ -190,10 +191,10 @@ def render_step_1():
             height_display = mm_to_unit(st.session_state.project_data["height"], unit)
             height_input = st.number_input(
                 f"Altura ({unit_label})",
-                min_value=100 * factor,
-                max_value=2400 * factor,
+                min_value=100.0 * factor,
+                max_value=2400.0 * factor,
                 value=float(height_display),
-                step=10 * factor if unit == Unit.MM else 1.0
+                step=10.0 * factor if unit == Unit.MM else 1.0
             )
             st.session_state.project_data["height"] = unit_to_mm(height_input, unit)
 
@@ -201,10 +202,10 @@ def render_step_1():
             depth_display = mm_to_unit(st.session_state.project_data["depth"], unit)
             depth_input = st.number_input(
                 f"Profundidade ({unit_label})",
-                min_value=100 * factor,
-                max_value=800 * factor,
+                min_value=100.0 * factor,
+                max_value=800.0 * factor,
                 value=float(depth_display),
-                step=10 * factor if unit == Unit.MM else 1.0
+                step=10.0 * factor if unit == Unit.MM else 1.0
             )
             st.session_state.project_data["depth"] = unit_to_mm(depth_input, unit)
 
@@ -212,7 +213,7 @@ def render_step_1():
             "Numero de Prateleiras",
             min_value=0,
             max_value=10,
-            value=st.session_state.project_data.get("shelves", 1)
+            value=int(st.session_state.project_data.get("shelves", 1))
         )
 
     # Preview
@@ -529,8 +530,9 @@ def render_step_4():
         st.metric("Desperdicio Est.", f"{cut_plan.waste_percentage:.0f}%")
 
     # Tabs for different views
-    tab1, tab2, tab3, tab4 = st.tabs([
+    tab1, tab2, tab3, tab4, tab5 = st.tabs([
         "📋 Lista de Corte",
+        "📐 Plano de Corte 2D",
         "🛒 Lista de Compras",
         "🎨 Visualizacao 3D",
         "📄 Exportar PDF"
@@ -540,12 +542,15 @@ def render_step_4():
         render_cut_list(cut_plan, unit)
 
     with tab2:
-        render_shopping_list(cut_plan)
+        render_2d_cut_plan(cut_plan, unit)
 
     with tab3:
-        render_3d_view(project)
+        render_shopping_list(cut_plan)
 
     with tab4:
+        render_3d_view(project)
+
+    with tab5:
         render_pdf_export(cut_plan, unit)
 
     # Navigation
@@ -601,6 +606,84 @@ def render_cut_list(cut_plan, unit):
         })
 
     st.dataframe(data, use_container_width=True, hide_index=True)
+
+
+def render_2d_cut_plan(cut_plan, unit):
+    """Render 2D cut layout visualization with SVG."""
+    st.subheader("Plano de Corte 2D")
+    st.markdown("Visualizacao otimizada da distribuicao das pecas nas chapas.")
+
+    project = cut_plan.project
+    pieces = cut_plan.cut_pieces
+
+    try:
+        # Generate SVG layouts
+        sheet_results = generate_cut_layout_svg(project, pieces, svg_width=750, unit=unit)
+
+        if not sheet_results:
+            st.warning("Nao foi possivel gerar o plano de corte.")
+            return
+
+        # Display summary
+        total_sheets = len(sheet_results)
+        total_waste = sum(plan.waste_percent for plan, _ in sheet_results) / total_sheets if total_sheets > 0 else 0
+
+        col1, col2 = st.columns(2)
+        with col1:
+            st.metric("Chapas Utilizadas", total_sheets)
+        with col2:
+            st.metric("Desperdicio Medio", f"{total_waste:.1f}%")
+
+        # Legend
+        with st.expander("🎨 Legenda de Cores", expanded=False):
+            legend_cols = st.columns(3)
+            colors = {
+                "Lateral": "#A8D5BA",
+                "Tampo/Fundo": "#B8D4E3",
+                "Fundo (Traseira)": "#E8E8E8",
+                "Prateleira": "#F5DEB3",
+                "Porta": "#DDA0DD",
+                "Travessa": "#FFB6C1",
+            }
+            for i, (name, color) in enumerate(colors.items()):
+                with legend_cols[i % 3]:
+                    st.markdown(f'<span style="background-color:{color}; padding: 2px 10px; border-radius: 3px;">{name}</span>', unsafe_allow_html=True)
+
+        st.markdown("---")
+
+        # Display each sheet
+        for plan, svg in sheet_results:
+            with st.container():
+                st.markdown(f"### Chapa {plan.sheet_index + 1}")
+
+                # Stats for this sheet
+                info_col1, info_col2, info_col3 = st.columns(3)
+                with info_col1:
+                    st.caption(f"Pecas: {len(plan.placed_pieces)}")
+                with info_col2:
+                    st.caption(f"Area usada: {plan.used_area/1000000:.2f} m²")
+                with info_col3:
+                    st.caption(f"Desperdicio: {plan.waste_percent:.1f}%")
+
+                # Display SVG
+                st.markdown(svg, unsafe_allow_html=True)
+
+                st.markdown("---")
+
+        # Download SVG button
+        combined_svg = generate_combined_svg(project, pieces, svg_width=750, unit=unit)
+        st.download_button(
+            label="📥 Baixar Plano de Corte (SVG)",
+            data=combined_svg,
+            file_name=f"plano_corte_{project.name.replace(' ', '_')}.svg",
+            mime="image/svg+xml",
+            use_container_width=True
+        )
+
+    except Exception as e:
+        st.error(f"Erro ao gerar plano de corte 2D: {str(e)}")
+        import traceback
+        st.code(traceback.format_exc())
 
 
 def render_shopping_list(cut_plan):

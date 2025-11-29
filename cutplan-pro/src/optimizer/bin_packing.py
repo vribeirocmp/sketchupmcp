@@ -53,13 +53,8 @@ class SheetOptimizer:
             for i in range(piece.quantity):
                 expanded_pieces.append((piece, i))
 
-        # Create packer
-        packer = rectpack.newPacker(
-            mode=rectpack.PackingMode.Offline,
-            bin_algo=rectpack.PackingAlgorithm.BFF,
-            pack_algo=rectpack.MaxRectsBssf,
-            rotation=True
-        )
+        # Create packer with simpler API (compatible with different rectpack versions)
+        packer = rectpack.newPacker(rotation=True)
 
         # Add pieces with kerf allowance
         for idx, (piece, instance) in enumerate(expanded_pieces):
@@ -80,7 +75,7 @@ class SheetOptimizer:
         estimated_sheets = max(1, int(total_area / sheet_area) + 2)
 
         for i in range(estimated_sheets):
-            packer.add_bin(sheet_w, sheet_h, count=1)
+            packer.add_bin(sheet_w, sheet_h)
 
         # Pack
         packer.pack()
