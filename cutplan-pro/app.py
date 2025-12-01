@@ -29,6 +29,8 @@ from src.generators.shopping_list import generate_cut_plan
 from src.generators.pdf_export import export_cut_plan_to_pdf
 from src.generators.cut_list import CutListGenerator
 from src.generators.svg_layout import SVGLayoutGenerator, generate_cut_layout_svg, generate_combined_svg
+from src.database import ProjectRepository, get_db
+from src.ui.projects_board import render_projects_board, load_project_to_session, save_current_project
 
 # Try to import 3D visualization
 try:
@@ -81,10 +83,21 @@ def init_session_state():
     if "cut_plan" not in st.session_state:
         st.session_state.cut_plan = None
 
+    if "page" not in st.session_state:
+        st.session_state.page = "wizard"  # "wizard" or "projects"
+
+    if "loaded_project_id" not in st.session_state:
+        st.session_state.loaded_project_id = None
+
 
 def go_to_step(step: int):
     """Navigate to a specific step."""
     st.session_state.step = step
+
+
+def go_to_page(page: str):
+    """Navigate to a specific page."""
+    st.session_state.page = page
 
 
 # ===== UI Components =====
@@ -94,36 +107,62 @@ def render_sidebar():
         st.title("🪚 CutPlan Pro")
         st.markdown("---")
 
-        steps = [
-            ("1️⃣", "Projeto", 1),
-            ("2️⃣", "Materiais", 2),
-            ("3️⃣", "Ferragens", 3),
-            ("4️⃣", "Resultado", 4),
-        ]
-
-        st.markdown("### Etapas")
-        for icon, name, step_num in steps:
-            if st.session_state.step == step_num:
-                st.markdown(f"**{icon} {name}** ◀️")
-            elif st.session_state.step > step_num:
-                st.markdown(f"✅ {name}")
-            else:
-                st.markdown(f"⬜ {name}")
+        # Page navigation
+        st.markdown("### Navegacao")
+        col1, col2 = st.columns(2)
+        with col1:
+            if st.button("📁 Projetos", use_container_width=True,
+                        type="primary" if st.session_state.page == "projects" else "secondary"):
+                go_to_page("projects")
+                st.rerun()
+        with col2:
+            if st.button("🆕 Novo", use_container_width=True,
+                        type="primary" if st.session_state.page == "wizard" else "secondary"):
+                # Reset for new project
+                st.session_state.loaded_project_id = None
+                st.session_state.step = 1
+                go_to_page("wizard")
+                st.rerun()
 
         st.markdown("---")
-        st.markdown("### Unidade de Medida")
-        unit_options = {
-            "Milimetros (mm)": Unit.MM,
-            "Centimetros (cm)": Unit.CM,
-            "Polegadas (in)": Unit.INCH,
-        }
-        selected_unit = st.selectbox(
-            "Selecione:",
-            options=list(unit_options.keys()),
-            index=0,
-            label_visibility="collapsed"
-        )
-        st.session_state.project_data["unit"] = unit_options[selected_unit]
+
+        # Show steps only in wizard mode
+        if st.session_state.page == "wizard":
+            steps = [
+                ("1️⃣", "Projeto", 1),
+                ("2️⃣", "Materiais", 2),
+                ("3️⃣", "Ferragens", 3),
+                ("4️⃣", "Resultado", 4),
+            ]
+
+            st.markdown("### Etapas")
+            for icon, name, step_num in steps:
+                if st.session_state.step == step_num:
+                    st.markdown(f"**{icon} {name}** ◀️")
+                elif st.session_state.step > step_num:
+                    st.markdown(f"✅ {name}")
+                else:
+                    st.markdown(f"⬜ {name}")
+
+            st.markdown("---")
+            st.markdown("### Unidade de Medida")
+            unit_options = {
+                "Milimetros (mm)": Unit.MM,
+                "Centimetros (cm)": Unit.CM,
+                "Polegadas (in)": Unit.INCH,
+            }
+            selected_unit = st.selectbox(
+                "Selecione:",
+                options=list(unit_options.keys()),
+                index=0,
+                label_visibility="collapsed"
+            )
+            st.session_state.project_data["unit"] = unit_options[selected_unit]
+
+            # Show loaded project info
+            if st.session_state.loaded_project_id:
+                st.markdown("---")
+                st.info(f"📂 Editando projeto #{st.session_state.loaded_project_id}")
 
 
 def render_step_1():
@@ -553,14 +592,23 @@ def render_step_4():
     with tab5:
         render_pdf_export(cut_plan, unit)
 
-    # Navigation
+    # Navigation and Save
     st.markdown("---")
-    col_nav1, col_nav2 = st.columns(2)
+    col_nav1, col_nav2, col_nav3 = st.columns(3)
     with col_nav1:
         if st.button("⬅️ Voltar e Editar", use_container_width=True):
             go_to_step(1)
             st.rerun()
     with col_nav2:
+        if st.button("💾 Salvar Projeto", use_container_width=True, type="secondary"):
+            from src.ui.projects_board import save_current_project
+            project_id = save_current_project()
+            if project_id:
+                st.success(f"Projeto salvo com sucesso! ID: {project_id}")
+                st.session_state.current_project_id = project_id
+            else:
+                st.error("Erro ao salvar projeto.")
+    with col_nav3:
         if st.button("🔄 Novo Projeto", use_container_width=True, type="primary"):
             # Reset session state
             for key in list(st.session_state.keys()):
@@ -797,20 +845,69 @@ def render_pdf_export(cut_plan, unit):
 
 
 # ===== Main App =====
+def handle_project_load(project_id: int):
+    """Handle loading a project from the board."""
+    if load_project_to_session(project_id):
+        st.session_state.step = 1
+        go_to_page("wizard")
+
+
+def handle_new_project():
+    """Handle creating a new project."""
+    # Reset session state for new project
+    st.session_state.loaded_project_id = None
+    st.session_state.project_data = {
+        "name": "",
+        "furniture_type": FurnitureType.BASE_CABINET,
+        "cabinet_style": CabinetStyle.DOUBLE_DOOR,
+        "width": 600,
+        "height": 720,
+        "depth": 360,
+        "shelves": 1,
+        "unit": Unit.MM,
+    }
+    st.session_state.material_data = {
+        "material_type": MaterialType.MDF_MELAMINE,
+        "thickness": 18,
+        "edge_banding": EdgeBandingType.PVC_2MM,
+        "backing_thickness": 6,
+        "sheet_size": "4x8_ft",
+    }
+    st.session_state.hardware_data = {
+        "hinge_type": HingeType.SOFT_CLOSE_OVERLAY,
+        "hinges_per_door": 2,
+        "handle_type": HandleType.BAR_128MM,
+        "shelf_support": ShelfSupportType.PINS_5MM,
+        "assembly_method": AssemblyMethod.SCREWS,
+        "include_leg_levelers": True,
+        "include_hanging_brackets": True,
+    }
+    st.session_state.cut_plan = None
+    st.session_state.step = 1
+    go_to_page("wizard")
+
+
 def main():
     """Main application entry point."""
     init_session_state()
     render_sidebar()
 
-    # Render current step
-    if st.session_state.step == 1:
-        render_step_1()
-    elif st.session_state.step == 2:
-        render_step_2()
-    elif st.session_state.step == 3:
-        render_step_3()
-    elif st.session_state.step == 4:
-        render_step_4()
+    # Render current page
+    if st.session_state.page == "projects":
+        render_projects_board(
+            on_project_load=handle_project_load,
+            on_new_project=handle_new_project
+        )
+    else:
+        # Wizard mode - render current step
+        if st.session_state.step == 1:
+            render_step_1()
+        elif st.session_state.step == 2:
+            render_step_2()
+        elif st.session_state.step == 3:
+            render_step_3()
+        elif st.session_state.step == 4:
+            render_step_4()
 
 
 if __name__ == "__main__":
